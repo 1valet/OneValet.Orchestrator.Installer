@@ -47,11 +47,11 @@ clean_answer() {
 }
 
 # The folder to install into: Enter takes $1; a typed folder must be absolute or start with ~, and another than $1 is
-# confirmed (default No: $1), since IT's Microsoft Defender exclusions cover only the default (the developer,
-# 2026-12-07). Asked again when the answer had nothing usable once control characters are gone.
+# confirmed (default No: $1), since IT's Microsoft Defender exclusions cover Orca's build output only in the default
+# (the developer, 2026-12-07). Asked again when the answer had nothing usable once control characters are gone.
 ask_folder() {
     local default="$1" raw reply
-    echo "Keep the default folder: IT's Microsoft Defender exclusions cover it; another folder builds much slower." >&2
+    echo "Keep the default folder: IT's Microsoft Defender exclusions cover Orca's build output there; another folder builds much slower." >&2
     while :; do
         drain_input
         raw="$(ask_line "Install into $default? (Enter, or type another folder) ")"
@@ -226,7 +226,7 @@ main() {
     fi
     dir="${dir/#\~/$HOME}"
     [ -z "${ONEVALET_DIR:-}" ] || [ "${dir%/}" = "$HOME/1valet/OneValet.Orchestrator" ] \
-        || echo "warning: ONEVALET_DIR is $dir, not the default ~/1valet/OneValet.Orchestrator: IT's Microsoft Defender exclusions cover only the default, so builds here are much slower." >&2
+        || echo "warning: ONEVALET_DIR is $dir, not the default ~/1valet/OneValet.Orchestrator: IT's Microsoft Defender exclusions cover Orca's build output only in the default, so builds here are much slower." >&2
     info "Folder: $dir"
     clone_or_update "$dir"
     add_launcher "$dir" || true

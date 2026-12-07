@@ -138,12 +138,12 @@ function Add-Shortcuts($dir) {
 Write-Host "Installing the $AppName"
 Install-Git
 $dir = $env:ONEVALET_DIR
-# IT's Microsoft Defender exclusions cover only the default folder and the Dev Drive's D:\1valet\OneValet.Orchestrator
+# IT's Microsoft Defender exclusions cover Orca's build output only in the default folder and the Dev Drive's D:\1valet\OneValet.Orchestrator
 # (the developer, 2026-12-07; -contains ignores case, a trailing \ ignored): another one is confirmed (default No: the
 # default), ONEVALET_DIR's only warned about. The D: one named only when there's a D: drive.
 $default = Join-Path $HOME '1valet\OneValet.Orchestrator'
 $covered = @($default, 'D:\1valet\OneValet.Orchestrator')
-$keep = if (Test-Path 'D:\') { "Keep the default folder, or D:\1valet\OneValet.Orchestrator on a Dev Drive: IT's Microsoft Defender exclusions cover those two" } else { "Keep the default folder: IT's Microsoft Defender exclusions cover it" }
+$keep = if (Test-Path 'D:\') { "Keep the default folder, or D:\1valet\OneValet.Orchestrator on a Dev Drive: IT's Microsoft Defender exclusions cover Orca's build output in those two" } else { "Keep the default folder: IT's Microsoft Defender exclusions cover Orca's build output there" }
 if ($dir -and $covered -notcontains ($dir -replace '/', '\').TrimEnd('\')) {
     Write-Host "warning: ONEVALET_DIR is ${dir}. ${keep}; another folder builds much slower."
 }
