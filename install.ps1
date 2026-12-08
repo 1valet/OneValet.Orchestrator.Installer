@@ -4,7 +4,8 @@
 #
 #   irm https://raw.githubusercontent.com/1valet/OneValet.Orchestrator.Installer/main/install.ps1 | iex
 #
-# Run again, it updates the clone (fast-forward only) and runs start. $env:ONEVALET_DIR sets the folder.
+# Run again, it updates the clone (fast-forward only) and runs start. $env:ONEVALET_DIR sets the folder; else the
+# question's default is the Dev Drive's when there is one (2026-12-08).
 # Native commands report failure through $LASTEXITCODE; ErrorActionPreference stays at Continue (see start.ps1).
 
 & {
@@ -135,17 +136,125 @@ function Add-Shortcuts($dir) {
     Info "Added `"Orca`" to the Start menu and the Desktop"
 }
 
+# The Dev Drive a new install defaults to (the developer, 2026-12-08): O: first, then D: (New-DevDrive's letters, in
+# its order), then V:, then the first other one; by what the drive is, so a D: that's another disk isn't one;
+# none, Windows 10, Windows Server, or a check that fails: $null (the profile folder). No administrator needed: a Dev
+# Drive is a fixed ReFS volume, which client Windows 11 makes only as a Dev Drive; fsutil devdrv query, when it answers
+# unelevated, rules out one that isn't. Each check is time-limited (CIM 10 s, fsutil 5 s).
+function Find-DevDrive {
+    if ([Environment]::OSVersion.Version.Build -lt 22621) { return $null }
+    try {
+        if ((Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 10 -ErrorAction Stop).ProductType -ne 1) { return $null }
+        $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3 AND FileSystem='ReFS'" -OperationTimeoutSec 10 -ErrorAction Stop)
+    } catch { return $null }
+    $letters = @($disks | ForEach-Object { $_.DeviceID } | Sort-Object { if ($_ -eq 'O:') { 0 } elseif ($_ -eq 'D:') { 1 } elseif ($_ -eq 'V:') { 2 } else { 3 } }, { $_ })
+    foreach ($letter in $letters) {
+        $answer = ''
+        try {
+            $info = New-Object System.Diagnostics.ProcessStartInfo 'fsutil.exe', "devdrv query $letter"
+            $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+            $p = [System.Diagnostics.Process]::Start($info)
+            $out = $p.StandardOutput.ReadToEndAsync(); $err = $p.StandardError.ReadToEndAsync()
+            if ($p.WaitForExit(5000)) { $answer = $out.Result + $err.Result } else { try { $p.Kill() } catch { } }
+        } catch { }
+        if ($answer -notmatch 'not a (dev|developer) (drive|volume)') { return $letter }
+    }
+    return $null
+}
+
+# No Dev Drive on a new install: one is made (the developer, 2026-12-08), asked first ([Y/n]), through one
+# administrator prompt (UAC), as Settings' "Create dev drive" does with a new VHD: a VHDX in the profile's 1valet
+# folder that takes space only as it fills (at most half of the system drive's free space or 250 GB; under 100 GB
+# free: none), formatted as a Dev Drive named "Orca Drive" (trusted from then on; nothing goes by the name) on O:, or
+# on D: when the developer types D at the question (their order: O first, D second) or O: is anything else (a disk, a
+# DVD or USB drive, a network drive, a remembered one too), then on the next free letter: a drive that has its letter
+# is never touched. Windows doesn't attach a scripted VHD again after a restart, so a startup task ("Orca Dev Drive",
+# as SYSTEM) does; a VHDX left from before is only attached. Declined or failed (the elevated step's error shown, what
+# it made removed), Windows 10 or Windows Server (Find-DevDrive's limits): $null, the profile folder.
+# docs/windows.md, "The installer makes the Dev Drive".
+function New-DevDrive {
+    $format = Get-Command Format-Volume -ErrorAction SilentlyContinue
+    if (-not $format -or -not $format.Parameters.ContainsKey('DevDrive')) { return $null }
+    if ((Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 10 -ErrorAction SilentlyContinue).ProductType -ne 1) { return $null }
+    $vhd = Join-Path $HOME '1valet\DevDrive.vhdx'
+    $free = [math]::Floor((Get-Volume -DriveLetter $env:SystemDrive.Substring(0, 1)).SizeRemaining / 1GB)
+    $taken = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) }) +
+        @(Get-ChildItem HKCU:\Network -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName.ToUpper() })
+    $letters = @(@('O', 'D') + @(69..90 | ForEach-Object { [string][char]$_ }) | Where-Object { $taken -notcontains $_ } | Select-Object -Unique)
+    $letter = $letters[0]
+    $other = $null
+    if (-not (Test-Path $vhd)) {
+        if (-not $letter) { return $null }
+        if ($free -lt 100) { Write-Host "     (no Dev Drive: it wants 100 GB free on $env:SystemDrive, there are $free)"; return $null }
+        if ($letter -eq 'O' -and $letters -contains 'D') { $other = 'D' }
+    }
+    $size = [math]::Min(250, [math]::Floor($free / 2))
+    $what = if (Test-Path $vhd) { "Attach the one in $vhd" } else { "Create one as ${letter}: (a virtual disk, $vhd, that takes space only as it fills, $size GB at most)" }
+    Write-Host "Orca runs fastest from a Dev Drive, and this PC has none$(if ($letter -ne 'O') { ' (O: is another drive: left as it is)' })."
+    try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { }
+    $reply = (Read-Host "${what}? Windows asks to run it as administrator. [Y/n$(if ($other) { ", or $other for ${other}:" })]") -replace '[\x00-\x1f\x7f]', ''
+    if ($reply.Trim() -match '^[nN]') { return $null }
+    # Only the letter itself (D or D:): anything else but an n is a yes for O:.
+    if ($other -and $reply.Trim() -match "^${other}:?$") { $letter = $other }
+    $log = Join-Path $env:TEMP 'orca-devdrive.log'
+    Remove-Item $log -ErrorAction SilentlyContinue
+    # Its folder made here, not by the administrator, whose folders stay theirs (start.ps1, "Administrator").
+    New-Item -ItemType Directory -Force (Split-Path $vhd) | Out-Null
+    $quote = { param($text) "'" + ($text -replace "'", "''") + "'" }
+    $mount = "-NoProfile -WindowStyle Hidden -Command `"Mount-DiskImage -ImagePath $(& $quote $vhd)`""
+    $elevated = @'
+$ErrorActionPreference = 'Stop'
+$vhd = __VHD__
+try {
+    if (-not (Test-Path $vhd)) {
+        $steps = Join-Path $env:TEMP 'orca-devdrive.txt'
+        Set-Content $steps "create vdisk file=`"$vhd`" maximum=__MB__ type=expandable"
+        try { diskpart /s $steps | Out-Null } finally { Remove-Item $steps }
+        if (-not (Test-Path $vhd)) { throw 'diskpart created no virtual disk' }
+        $made = $true
+        Mount-DiskImage -ImagePath $vhd | Out-Null
+        $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
+        Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+        $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+        $part | Format-Volume -DevDrive -NewFileSystemLabel 'Orca Drive' -Confirm:$false | Out-Null
+        $part | Set-Partition -NewDriveLetter __LETTER__
+    } elseif (-not (Get-DiskImage -ImagePath $vhd).Attached) { Mount-DiskImage -ImagePath $vhd | Out-Null }
+    Register-ScheduledTask -TaskName 'Orca Dev Drive' -Force -User SYSTEM -RunLevel Highest -Trigger (New-ScheduledTaskTrigger -AtStartup) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument __MOUNT__) | Out-Null
+} catch {
+    Set-Content __LOG__ $_.Exception.Message
+    if ($made) { Dismount-DiskImage -ImagePath $vhd -ErrorAction SilentlyContinue | Out-Null; Start-Sleep 2; Remove-Item $vhd -Force -ErrorAction SilentlyContinue }
+}
+'@
+    $elevated = $elevated.Replace('__VHD__', (& $quote $vhd)).Replace('__MB__', [string]($size * 1024)).Replace('__LETTER__', "'$letter'").Replace('__MOUNT__', (& $quote $mount)).Replace('__LOG__', (& $quote $log))
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($elevated))
+    Write-Host "     answer Windows' administrator prompt (it may be behind this window: check the taskbar)"
+    try { Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded" }
+    catch { Write-Host "     Windows' administrator prompt was declined or failed: $($_.Exception.Message)" }
+    $dev = Find-DevDrive
+    if ($dev) { Info "Dev Drive $dev ($vhd)"; return $dev }
+    $why = if (Test-Path $log) { ": $(@(Get-Content $log)[0])" } else { '' }
+    Remove-Item $log -ErrorAction SilentlyContinue
+    Write-Host "     (no Dev Drive$why. Settings > System > Storage > Advanced storage settings > Disks & volumes > Create dev drive makes one; then tell Orca `"move Orca to my Dev Drive`")"
+    return $null
+}
+
 Write-Host "Installing the $AppName"
 Install-Git
 $dir = $env:ONEVALET_DIR
 if (-not $dir) {
     $dir = Join-Path $HOME '1valet\OneValet.Orchestrator'
+    # A clone in the profile folder stays; else the Dev Drive's folder is the default (a clone there: no question),
+    # the drive made on the developer's yes when there's none (New-DevDrive).
+    $devDrive = $null
+    if (-not (Test-Path (Join-Path $dir '.git'))) { $devDrive = Find-DevDrive; if (-not $devDrive) { $devDrive = New-DevDrive } }
+    if ($devDrive) { $dir = "$devDrive\1valet\OneValet.Orchestrator" }
     if (-not (Test-Path (Join-Path $dir '.git'))) {
         # Keys pressed earlier (say, during the git install) mustn't become the answer: drop them, strip control
         # characters, and ask again when nothing usable is left.
         while ($true) {
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { }
-            $raw = Read-Host "Install into ${dir}? (Enter, or type another folder)"
+            $raw = Read-Host "Install into ${dir}$(if ($devDrive) { ' (your Dev Drive)' })? (Enter, or type another folder)"
             $reply = ($raw -replace '\x1b\[[0-9;?]*[A-Za-z~]', '' -replace '[\x00-\x1f\x7f]', '').Trim()
             if (-not $raw) { break }
             if ($reply -match '^([A-Za-z]:\\|\\\\|~)') { $dir = $reply -replace '^~', $HOME; break }
