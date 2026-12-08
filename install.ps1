@@ -138,35 +138,17 @@ function Add-Shortcuts($dir) {
 Write-Host "Installing the $AppName"
 Install-Git
 $dir = $env:ONEVALET_DIR
-# IT's Microsoft Defender exclusions cover Orca's build output only in the default folder and the Dev Drive's D:\1valet\OneValet.Orchestrator
-# (the developer, 2026-12-07; -contains ignores case, a trailing \ ignored): another one is confirmed (default No: the
-# default), ONEVALET_DIR's only warned about. The D: one named only when there's a D: drive.
-$default = Join-Path $HOME '1valet\OneValet.Orchestrator'
-$covered = @($default, 'D:\1valet\OneValet.Orchestrator')
-$keep = if (Test-Path 'D:\') { "Keep the default folder, or D:\1valet\OneValet.Orchestrator on a Dev Drive: IT's Microsoft Defender exclusions cover Orca's build output in those two" } else { "Keep the default folder: IT's Microsoft Defender exclusions cover Orca's build output there" }
-if ($dir -and $covered -notcontains ($dir -replace '/', '\').TrimEnd('\')) {
-    Write-Host "warning: ONEVALET_DIR is ${dir}. ${keep}; another folder builds much slower."
-}
 if (-not $dir) {
-    $dir = $default
+    $dir = Join-Path $HOME '1valet\OneValet.Orchestrator'
     if (-not (Test-Path (Join-Path $dir '.git'))) {
         # Keys pressed earlier (say, during the git install) mustn't become the answer: drop them, strip control
         # characters, and ask again when nothing usable is left.
-        Write-Host "${keep}; another folder builds much slower."
         while ($true) {
             try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { }
             $raw = Read-Host "Install into ${dir}? (Enter, or type another folder)"
             $reply = ($raw -replace '\x1b\[[0-9;?]*[A-Za-z~]', '' -replace '[\x00-\x1f\x7f]', '').Trim()
             if (-not $raw) { break }
-            if ($reply -match '^([A-Za-z]:\\|\\\\|~)') {
-                $reply = $reply -replace '^~', $HOME
-                if ($covered -contains $reply.TrimEnd('\', '/')) { $dir = $reply }
-                else {
-                    $yes = (Read-Host "Install into $reply anyway, outside IT's Defender exclusions? [y/N]") -replace '[\x00-\x1f\x7f]', ''
-                    if ($yes.Trim() -match '^[yY]') { $dir = $reply }
-                }
-                break
-            }
+            if ($reply -match '^([A-Za-z]:\\|\\\\|~)') { $dir = $reply -replace '^~', $HOME; break }
             Write-Host 'Type a full path (like C:\Users\you\1valet), or just press Enter.'
         }
         Info "Folder: $dir"
